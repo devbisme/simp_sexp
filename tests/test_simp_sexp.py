@@ -52,6 +52,40 @@ def test_to_str_formats_only_once(monkeypatch):
         simp_sexp, "prettify_sexp", lambda *a, **kw: calls.append(a) or original(*a, **kw)
     )
     Sexp("(a (b (c (d))) (e))").to_str()
+    # The flat string is formatted at most once, never per nesting level.
+    # Plain expressions are laid out directly without calling it at all.
+    assert len(calls) <= 1
+
+def test_to_str_direct_layout_matches_prettify_sexp():
+    # Each atom here either takes the direct layout or forces the fallback.
+    # Either way the output must equal prettify_sexp() of the flat string.
+    atoms = [
+        "a", "", 7, 2.5, '"quoted"', '"with space"', '"(paren)"', '"esc \\" quote"',
+        '"bad\\"', '"open', "'single'", "don't", "a b", "x\ny", '"nl\ninside"', "p(q",
+        "  ", " a ", "a \t b", ' "q r" ', "tab\t", "a\rb", "\u00a0a",
+    ]
+    trees = [["top", atom, ["mid", atom, ["low", atom], atom], atom] for atom in atoms]
+    trees += [["", "", ["a", "", ""], ""], [["x"], "", ["y", ["z"]]], [], [[]]]
+    for tree in trees:
+        for break_inc in (1, 2, 3):
+            for indent in (0, 2, 4):
+                for quote_strs in (False, True):
+                    sexp = Sexp(tree)
+                    flat = sexp._to_flat_str(False, quote_strs)
+                    assert sexp.to_str(
+                        quote_strs=quote_strs, break_inc=break_inc, indent=indent
+                    ) == prettify_sexp(flat, break_inc=break_inc, indent=indent)
+
+def test_to_str_direct_layout_is_used_for_plain_expressions(monkeypatch):
+    calls = []
+    original = simp_sexp.prettify_sexp
+    monkeypatch.setattr(
+        simp_sexp, "prettify_sexp", lambda *a, **kw: calls.append(a) or original(*a, **kw)
+    )
+    Sexp(["a", ["b", '"c d"', 1, "e f"], ["g"]]).to_str()
+    assert calls == []
+    # An atom that prettify_sexp() would split up falls back to it.
+    Sexp(["a", ["b", "c (d)"]]).to_str()
     assert len(calls) == 1
 
 def test_to_str_matches_prettify_sexp_at_every_break_inc():

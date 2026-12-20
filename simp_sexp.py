@@ -224,6 +224,136 @@ def prettify_sexp(sexp, **prettify_kwargs):
 
     return strip_chars(''.join(result), " \t") # Remove trailing whitespace on each line
 
+# An atom (with any leading and trailing spaces and tabs removed) that
+# prettify_sexp() passes through unchanged: no parentheses or quote characters,
+# and no whitespace other than spaces and tabs between its characters.
+_PLAIN_ATOM = re.compile(r"""[^\s()'"]+(?:[ \t]+[^\s()'"]+)*""")
+
+# An atom that prettify_sexp() passes through unchanged as one complete string
+# literal: it opens with a quote and its first unescaped matching quote is its
+# last character.
+_DQ_STRING = re.compile(r'"(?:[^"\\]|\\.)*"', re.DOTALL)
+_SQ_STRING = re.compile(r"'(?:[^'\\]|\\.)*'", re.DOTALL)
+
+
+class _NotPlain(Exception):
+    """An atom that _format_tree() can't lay out the way prettify_sexp() would."""
+
+
+def _format_tree(sexp, quote_nums, quote_strs, break_inc, indent):
+    """
+    Format a nested list directly, without building a flat string first.
+
+    The result is the same as prettify_sexp(Sexp._to_flat_str(...)) with a
+    positive break_inc. That holds as long as every atom is a plain token or a
+    complete quoted string, so any other atom raises _NotPlain and the caller
+    falls back to formatting the flat string.
+
+    Args:
+        sexp (list): The nested list to format.
+        quote_nums (bool): If True, wrap numeric values in double-quotes.
+        quote_strs (bool): If True, wrap string values in double-quotes.
+        break_inc (int): Break before opening parentheses at nesting levels that
+            are multiples of this. Must be positive.
+        indent (int): Number of spaces per indentation level.
+
+    Returns:
+        str: The formatted S-expression string.
+
+    Raises:
+        _NotPlain: If an atom contains characters prettify_sexp() would treat
+            specially.
+    """
+    out = []
+
+    def split(atom):
+        """Return an atom's leading spaces, its body and its trailing spaces."""
+        # prettify_sexp() removes every newline, even within strings.
+        atom = atom.replace("\n", "")
+        body = atom.strip(" \t")
+        if not body:
+            return atom, "", ""
+        if not (
+            _PLAIN_ATOM.fullmatch(body)
+            or (body[0] == '"' and _DQ_STRING.fullmatch(body))
+            or (body[0] == "'" and _SQ_STRING.fullmatch(body))
+        ):
+            raise _NotPlain
+        start = atom.index(body)
+        return atom[:start], body, atom[start + len(body):]
+
+    def walk(lst, level):
+        # Breaks go before an opening parenthesis at the right nesting levels.
+        if level > 0 and level % break_inc == 0:
+            out.append("\n" + " " * (level * indent))
+        out.append("(")
+        level += 1
+
+        # Whitespace between elements, including spaces and tabs at the edges
+        # of atoms, is held back because prettify_sexp() drops it after an
+        # opening parenthesis, before a closing one, and (when it strips
+        # trailing whitespace) before a line break. Elsewhere it is kept as is.
+        spacing = ""
+        just_opened = True
+        for i, item in enumerate(lst):
+            if i > 0:
+                spacing += " "
+            if isinstance(item, list):
+                if level % break_inc and not just_opened:
+                    out.append(spacing)
+                spacing = ""
+                walk(item, level)
+            else:
+                lead, body, trail = split(_atom_str(item, i, quote_nums, quote_strs))
+                spacing += lead
+                if not body:
+                    continue  # An atom of only spaces just adds to the spacing.
+                if not just_opened:
+                    out.append(spacing)
+                out.append(body)
+                spacing = trail
+            just_opened = False
+        out.append(")")
+
+    walk(sexp, 0)
+    return "".join(out)
+
+
+def _atom_str(item, i, quote_nums, quote_strs):
+    """
+    Return the text of a non-list element of an S-expression.
+
+    Args:
+        item: The element.
+        i (int): Its index in its S-expression. The first element is never quoted.
+        quote_nums (bool): If True, wrap numeric values in double-quotes.
+        quote_strs (bool): If True, wrap string values in double-quotes.
+
+    Returns:
+        str: The element's text.
+    """
+    item_str = str(item)
+
+    # First element is never quoted
+    if i == 0:
+        return item_str
+
+    # Check if item is already quoted
+    already_quoted = (item_str.startswith('"') and item_str.endswith('"')) or \
+                     (item_str.startswith("'") and item_str.endswith("'"))
+
+    # Apply quoting rules based on type and parameters
+    if isinstance(item, (int, float)):
+        if quote_nums and not already_quoted:
+            return f'"{item_str}"'
+        return item_str
+    # String or other type
+    if quote_strs and not already_quoted:
+        item_str = item_str.replace('"', '\\"')  # Escape double quotes
+        return f'"{item_str}"'
+    return item_str
+
+
 class Sexp(list):
     """
     A class representing an S-expression as a nested list structure.
@@ -385,8 +515,18 @@ class Sexp(list):
         Returns:
             str: The formatted S-expression string.
         """
-        # Format once, on the complete expression. Formatting each nested level
-        # as well repeats the work for every level of nesting.
+        # Lay out the expression while walking it, which avoids building a flat
+        # string and then scanning it again one character at a time. Atoms
+        # prettify_sexp() would treat specially, and layouts without line breaks,
+        # fall back to formatting the flat string. Both give the same result.
+        break_inc = prettify_kwargs.get('break_inc', 1)
+        if break_inc > 0:
+            try:
+                return _format_tree(
+                    self, quote_nums, quote_strs, break_inc, prettify_kwargs.get('indent', 2)
+                )
+            except _NotPlain:
+                pass
         return prettify_sexp(self._to_flat_str(quote_nums, quote_strs), **prettify_kwargs)
 
     def _to_flat_str(self, quote_nums, quote_strs):
@@ -415,30 +555,7 @@ class Sexp(list):
                 # Recursively convert nested lists, whether Sexp objects or regular lists
                 elements.append(Sexp._to_flat_str(item, quote_nums, quote_strs))
             else:
-                # For non-list items
-                item_str = str(item)
-
-                # First element is never quoted
-                if i == 0:
-                    elements.append(item_str)
-                    continue
-
-                # Check if item is already quoted
-                already_quoted = (item_str.startswith('"') and item_str.endswith('"')) or \
-                                 (item_str.startswith("'") and item_str.endswith("'"))
-
-                # Apply quoting rules based on type and parameters
-                if isinstance(item, (int, float)):
-                    if quote_nums and not already_quoted:
-                        elements.append(f'"{item_str}"')
-                    else:
-                        elements.append(item_str)
-                else:  # String or other type
-                    if quote_strs and not already_quoted:
-                        item_str = item_str.replace('"', '\\"')  # Escape double quotes
-                        elements.append(f'"{item_str}"')
-                    else:
-                        elements.append(item_str)
+                elements.append(_atom_str(item, i, quote_nums, quote_strs))
 
         # Join all elements with spaces and wrap with parentheses.
         return "(" + " ".join(elements) + ")"
