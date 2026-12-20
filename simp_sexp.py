@@ -44,7 +44,13 @@ def parse_value(input_str):
     # Handle empty strings
     if not input_str:
         return input_str
-        
+
+    # A number can't start with a letter other than those beginning "inf" and
+    # "nan" (in any case), or with an underscore, so skip the costly attempts
+    # to convert such a string.
+    if input_str[0] in _NOT_NUM_START:
+        return input_str
+
     try:
         # Try to parse as int with base 0 (auto-detects base)
         return int(input_str, base=0)
@@ -265,6 +271,11 @@ def _format_tree(sexp, quote_nums, quote_strs, break_inc, indent):
             specially.
     """
     out = []
+    # Atoms repeat a lot, so remember how each one splits. Only atoms that
+    # split successfully get cached; any other aborts the whole layout.
+    split_cache = {}
+    # Without quoting, an atom is just its string form.
+    no_quoting = not (quote_nums or quote_strs)
 
     def split(atom):
         """Return an atom's leading spaces, its body and its trailing spaces."""
@@ -304,7 +315,14 @@ def _format_tree(sexp, quote_nums, quote_strs, break_inc, indent):
                 spacing = ""
                 walk(item, level)
             else:
-                lead, body, trail = split(_atom_str(item, i, quote_nums, quote_strs))
+                if no_quoting:
+                    atom = item if type(item) is str else str(item)
+                else:
+                    atom = _atom_str(item, i, quote_nums, quote_strs)
+                try:
+                    lead, body, trail = split_cache[atom]
+                except KeyError:
+                    lead, body, trail = split_cache[atom] = split(atom)
                 spacing += lead
                 if not body:
                     continue  # An atom of only spaces just adds to the spacing.
@@ -354,6 +372,98 @@ def _atom_str(item, i, quote_nums, quote_strs):
     return item_str
 
 
+# Characters that can't start a string int() or float() would accept.
+_NOT_NUM_START = frozenset("abcdefghjklmopqrstuvwxyzABCDEFGHJKLMOPQRSTUVWXYZ_")
+
+
+# Tokens of an S-expression, each preceded by optional whitespace. Exactly one
+# group matches: an opening or closing parenthesis, the contents of a double-
+# or single-quoted string, an unquoted atom, or a quote that is never closed.
+# Outside quotes a backslash escapes the next character (kept with it in the
+# atom), and a backslash at the very end of the input is part of the atom.
+_TOKEN = re.compile(
+    r"""\s*(?:
+        (\()
+      | (\))
+      | "((?:[^"\\]|\\.)*)"
+      | '((?:[^'\\]|\\.)*)'
+      | ((?:[^\s()'"\\]|\\.|\\\Z)+)
+      | (["'])
+    )""",
+    re.VERBOSE | re.DOTALL,
+)
+
+# Within quotes, an escaped quote or backslash stands for itself. Any other
+# escape sequence is kept as is.
+_QUOTE_ESCAPE = re.compile(r"""\\(['"\\])""")
+
+
+def _parse(s_expr):
+    """
+    Parse an S-expression string into nested Sexp objects.
+
+    Unquoted atoms are converted with parse_value(); the contents of quoted
+    strings are kept as strings. Unmatched closing parentheses are ignored and
+    unclosed lists are closed at the end of the input.
+
+    Args:
+        s_expr (str): The S-expression to parse.
+
+    Returns:
+        Sexp or list: The single top-level item if there is exactly one,
+            otherwise a list of all the top-level items.
+
+    Raises:
+        ValueError: If a quoted string is not closed.
+    """
+    result = []  # The outermost list.
+    stack = [result]  # Lists still open, innermost last.
+    current = result
+    append = list.append  # Bypass Sexp.append(): items are already Sexps.
+    new_sexp = list.__new__  # An empty Sexp without the cost of Sexp.__init__().
+    # Repeated atoms share one object, which saves memory and repeated calls
+    # to parse_value(). Quoted and unquoted atoms differ ("1" vs. 1), so each
+    # gets its own cache.
+    atoms = {}
+    strings = {}
+
+    for m in _TOKEN.finditer(s_expr):
+        kind = m.lastindex
+        if kind == 5:  # Unquoted atom.
+            token = m.group(5)
+            try:
+                value = atoms[token]
+            except KeyError:
+                # Only an escaped whitespace character can put whitespace
+                # in the token, and it gets stripped from the ends.
+                value = atoms[token] = parse_value(
+                    token.strip() if "\\" in token else token
+                )
+            append(current, value)
+        elif kind == 1:  # Opening parenthesis.
+            new_list = new_sexp(Sexp)
+            append(current, new_list)
+            stack.append(new_list)
+            current = new_list
+        elif kind == 2:  # Closing parenthesis.
+            if len(stack) > 1:  # Never pop the outermost list.
+                stack.pop()
+                current = stack[-1]
+        elif kind == 6:
+            raise ValueError("Unclosed quote in S-expression")
+        else:  # Quoted string (kind 3 or 4), stored without its quotes.
+            token = m.group(kind)
+            try:
+                value = strings[token]
+            except KeyError:
+                value = strings[token] = (
+                    _QUOTE_ESCAPE.sub(r"\1", token) if "\\" in token else token
+                )
+            append(current, value)
+
+    return result[0] if len(result) == 1 else result
+
+
 class Sexp(list):
     """
     A class representing an S-expression as a nested list structure.
@@ -387,108 +497,7 @@ class Sexp(list):
         """
         # If first argument is a string, parse it as an S-expression
         if args and isinstance(args[0], str):
-            s_expr = args[0]
-            result = []  # The outermost list that will be returned
-            stack = [result]  # Stack of active lists, starting with the result list
-            current_token = ""  # Current token being built
-            in_single_quote = False
-            in_double_quote = False
-            quote_content = ""  # Store content inside quote marks
-            i = 0
-
-            while i < len(s_expr):
-                char = s_expr[i]
-
-                # Handle escaped characters
-                if char == '\\' and i + 1 < len(s_expr):
-                    next_char = s_expr[i + 1]
-                    if in_single_quote or in_double_quote:
-                        if next_char in ["'", '"', '\\']: 
-                            quote_content += next_char  # Add the escaped character directly
-                        else:
-                            quote_content += char + next_char  # Keep the backslash for other escapes
-                    else:
-                        current_token += char + next_char
-                    i += 2
-                    continue
-
-                # Handle opening quotes
-                if char == "'" and not in_double_quote and not in_single_quote:
-                    # Process any token before the quote
-                    if current_token.strip():
-                        stack[-1].append(parse_value(current_token.strip()))
-                        current_token = ""
-                    in_single_quote = True
-                    quote_content = ""  # Reset quote content
-
-                elif char == '"' and not in_single_quote and not in_double_quote:
-                    # Process any token before the quote
-                    if current_token.strip():
-                        stack[-1].append(parse_value(current_token.strip()))
-                        current_token = ""
-                    in_double_quote = True
-                    quote_content = ""  # Reset quote content
-
-                # Handle closing quotes
-                elif char == "'" and in_single_quote:
-                    in_single_quote = False
-                    stack[-1].append(quote_content)  # Add quote content without the quotes
-
-                elif char == '"' and in_double_quote:
-                    in_double_quote = False
-                    stack[-1].append(quote_content)  # Add quote content without the quotes
-
-                # Handle characters inside quotes
-                elif in_single_quote or in_double_quote:
-                    quote_content += char
-
-                # Handle opening parenthesis outside of quotes
-                elif char == '(' and not in_single_quote and not in_double_quote:
-                    # If there's a current token, add it to the active list
-                    if current_token.strip():
-                        stack[-1].append(parse_value(current_token.strip()))
-                        current_token = ""
-
-                    # Create a new Sexp and make it the active list
-                    new_list = Sexp()
-                    stack[-1].append(new_list)
-                    stack.append(new_list)
-
-                # Handle closing parenthesis outside of quotes
-                elif char == ')' and not in_single_quote and not in_double_quote:
-                    # If there's a current token, add it to the active list
-                    if current_token.strip():
-                        stack[-1].append(parse_value(current_token.strip()))
-                        current_token = ""
-
-                    # Change the active list to the parent list
-                    if len(stack) > 1:  # Make sure we don't pop the outermost list
-                        stack.pop()
-
-                # Handle whitespace outside of quotes
-                elif char.isspace() and not in_single_quote and not in_double_quote:
-                    # If there's a current token, add it to the active list
-                    if current_token.strip():
-                        stack[-1].append(parse_value(current_token.strip()))
-                        current_token = ""
-
-                # Handle all other characters outside of quotes
-                else:
-                    if not (in_single_quote or in_double_quote):
-                        current_token += char
-
-                i += 1
-
-            # Handle any remaining token
-            if current_token.strip():
-                stack[-1].append(parse_value(current_token.strip()))
-
-            # Check if we ended with unclosed quotes
-            if in_single_quote or in_double_quote:
-                raise ValueError("Unclosed quote in S-expression")
-
-            # Initialize with the parsed result
-            parsed = result[0] if len(result) == 1 else result
+            parsed = _parse(args[0])
             super().__init__(parsed)
 
         else:
@@ -595,6 +604,14 @@ class Sexp(list):
         current_path = []
         current_keypath = []
 
+        # For a key path search, split the path into its keys just once.
+        if isinstance(pattern, str) and not contains:
+            is_absolute = pattern.startswith('/')
+            search_keys = pattern.strip('/').split('/')
+            if ignore_case:
+                search_keys = [k.lower() for k in search_keys]
+            n_search_keys = len(search_keys)
+
         def _search_recursive(nested_list, pattern, max_depth, current_path, current_keypath):
             # Check if max_depth is reached
             if max_depth is not None and len(current_path) >= max_depth:
@@ -649,50 +666,39 @@ class Sexp(list):
                     return
 
                 # If not a contains search, proceed with key_path search
-                # Determine if this is an absolute or relative path search
-                is_absolute = pattern.startswith('/')
-
-                # Split the path string into individual keys
-                search_keys = pattern.strip('/').split('/')
-                if not search_keys:
-                    return
+                # Compare the search keys with the same number of keys at the
+                # start (absolute path) or the end (relative path) of the keypath.
+                if is_absolute:
+                    keys = current_keypath[:n_search_keys]
+                else:
+                    keys = current_keypath[-n_search_keys:]
+                if ignore_case:
+                    keys = [k.lower() for k in keys]
+                keys_match = keys == search_keys
 
                 if is_absolute:
-                    # Absolute path search
-                    if len(search_keys) == len(current_keypath):
-                        # Check if the entire keypath matches
-                        if all(
-                            (sk.lower() == ck.lower() if ignore_case else sk == ck)
-                            for sk, ck in zip(search_keys, current_keypath)
-                        ):
-                            if include_path:
-                                results.append((current_path.copy(), nested_list))
-                            else:
-                                results.append(nested_list)
+                    # Absolute path search: the entire keypath has to match.
+                    if keys_match and len(current_keypath) == n_search_keys:
+                        if include_path:
+                            results.append((current_path.copy(), nested_list))
+                        else:
+                            results.append(nested_list)
 
                     # Continue searching if the current keypath is a prefix of the search path
-                    should_continue_search = (len(current_keypath) < len(search_keys) and 
-                                            all(
-                                                (sk.lower() == ck.lower() if ignore_case else sk == ck)
-                                                for sk, ck in zip(search_keys, current_keypath)
-                                            ))
+                    should_continue_search = (
+                        len(current_keypath) < n_search_keys
+                        and search_keys[:len(current_keypath)] == keys
+                    )
                 else:
-                    # Relative path search
-                    # Check if the end of the current keypath matches the search keys
-                    if len(current_keypath) >= len(search_keys):
-                        suffix = current_keypath[-len(search_keys):]
-                        if all(
-                            (sk.lower() == ck.lower() if ignore_case else sk == ck)
-                            for sk, ck in zip(search_keys, suffix)
-                        ):
-                            if include_path:
-                                results.append((current_path.copy(), nested_list))
-                            else:
-                                results.append(nested_list)
+                    # Relative path search: the end of the keypath has to match.
+                    if keys_match and len(current_keypath) >= n_search_keys:
+                        if include_path:
+                            results.append((current_path.copy(), nested_list))
+                        else:
+                            results.append(nested_list)
 
                     # Always continue searching for relative paths
                     should_continue_search = True
-
                 # Recursively search through nested sublists if appropriate
                 if should_continue_search or not is_absolute:
                     for i, item in enumerate(nested_list):
