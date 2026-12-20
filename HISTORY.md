@@ -1,5 +1,11 @@
 # History
 
+## 0.3.3
+- Parsing an S-expression is about four times faster, and the parsed result uses about 45% less memory.
+- `to_str()` is about three times faster.
+- `search()` with a key path is about 40% faster.
+- Results are unchanged.
+
 ## 0.3.2
 - `to_str()` now formats the complete S-expression once instead of reformatting every nested level, making it about five times faster.
 - Fixed stray spaces in `to_str()` output when `break_inc` is 2 or more. Output with the default settings is unchanged.
