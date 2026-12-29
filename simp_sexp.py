@@ -337,6 +337,16 @@ def _format_tree(sexp, quote_nums, quote_strs, break_inc, indent):
     return "".join(out)
 
 
+def _is_quoted(text):
+    """Check for a complete string literal, including its closing quote."""
+    return bool(_DQ_STRING.fullmatch(text) or _SQ_STRING.fullmatch(text))
+
+
+def _quote_string(text):
+    """Escape backslashes before adding escapes for double quotes."""
+    return '"' + text.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+
 def _atom_str(item, i, quote_nums, quote_strs):
     """
     Return the text of a non-list element of an S-expression.
@@ -356,19 +366,14 @@ def _atom_str(item, i, quote_nums, quote_strs):
     if i == 0:
         return item_str
 
-    # Check if item is already quoted
-    already_quoted = (item_str.startswith('"') and item_str.endswith('"')) or \
-                     (item_str.startswith("'") and item_str.endswith("'"))
-
     # Apply quoting rules based on type and parameters
     if isinstance(item, (int, float)):
-        if quote_nums and not already_quoted:
+        if quote_nums and not _is_quoted(item_str):
             return f'"{item_str}"'
         return item_str
     # String or other type
-    if quote_strs and not already_quoted:
-        item_str = item_str.replace('"', '\\"')  # Escape double quotes
-        return f'"{item_str}"'
+    if quote_strs and not _is_quoted(item_str):
+        return _quote_string(item_str)
     return item_str
 
 
@@ -794,7 +799,7 @@ class Sexp(list):
             # Skip the first element (the match identifier) and process up to the stop index (exclusive)
             for i, elem in enumerate(result[1:stop_idx], 1):
                 if isinstance(elem, str):
-                    result[i] = '"' + result[i].replace('"', '\\"') + '"'
+                    result[i] = _quote_string(elem)
 
     def rmv_quotes(self, pattern, stop_idx=None, **kwargs):
         """
@@ -835,12 +840,8 @@ class Sexp(list):
         for result in self.search(pattern, **kwargs):
             # Skip the first element (the match identifier) and process up to the stop index (exclusive)
             for i, elem in enumerate(result[1:stop_idx], 1):
-                if isinstance(elem, str):
-                    # Check if the string is wrapped in quotes
-                    if (elem.startswith('"') and elem.endswith('"')) or (elem.startswith("'") and elem.endswith("'")):
-                        # Remove the quotes and unescape any escaped quotes
-                        unquoted = elem[1:-1].replace('\\"', '"').replace("\\'", "'")
-                        result[i] = unquoted
+                if isinstance(elem, str) and _is_quoted(elem):
+                    result[i] = _QUOTE_ESCAPE.sub(r"\1", elem[1:-1])
 
     def __str__(self):
         """
