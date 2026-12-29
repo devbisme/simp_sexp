@@ -118,6 +118,23 @@ def test_to_str_quoting():
     # Test with default (no quoting)
     assert s.to_str(break_inc=0) == '(text Quote: " and another: ")'
 
+@pytest.mark.parametrize("value", [
+    'dir\\', r'\\server\share', r'a\"b', r"a\'b", '"', "'", r'"bad\"',
+])
+def test_quoted_strings_roundtrip(value):
+    s = Sexp(['text', value])
+    for break_inc in (0, 1):
+        assert Sexp(s.to_str(quote_strs=True, break_inc=break_inc)) == ['text', value]
+
+    s.add_quotes('text')
+    assert Sexp(s.to_str()) == ['text', value]
+    s.rmv_quotes('text')
+    assert s == ['text', value]
+
+def test_to_str_preserves_already_quoted_strings():
+    s = Sexp(['text', r'"a\"b"', "'single'"])
+    assert s.to_str(quote_strs=True) == r"""(text "a\"b" 'single')"""
+
 def test_prettify():
     s = Sexp(['module', 'TEST', ['layer', 'F.Cu'], ['attr', 'smd'], ['pad', 1, 'smd', ['rect', 100, 100]]])
     pretty = s.to_str(indent=2)  # Changed from spaces_per_level to indent
