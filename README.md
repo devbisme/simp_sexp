@@ -33,9 +33,9 @@ print(expr)
 # Output: ['define', ['factorial', 'n'], ['if', ['=', 'n', 0], 1, ['*', 'n', ['factorial', ['-', 'n', 1]]]]]
 
 # Convert an S-expression back to a string
-s_expr = expr.to_str()
+s_expr = expr.to_str(break_inc=0)
 print(s_expr)
-# Output: (define (factorial "n") (if (= "n" 0) 1 (* "n" (factorial (- "n" 1)))))
+# Output: (define (factorial n) (if (= n 0) 1 (* n (factorial (- n 1)))))
 
 # Format with pretty printing (default behavior)
 pretty = expr.to_str(indent=4)
@@ -43,17 +43,18 @@ print(pretty)
 """
 Output:
 (define
-    (factorial "n")
+    (factorial n)
     (if
-        (= "n" 0)
-        1
-        (* "n" (factorial (- "n" 1)))))
+        (= n 0) 1
+        (* n
+            (factorial
+                (- n 1)))))
 """
 
 # Format without line breaks
 compact = expr.to_str(break_inc=0)
 print(compact)
-# Output: (define (factorial "n") (if (= "n" 0) 1 (* "n" (factorial (- "n" 1)))))
+# Output: (define (factorial n) (if (= n 0) 1 (* n (factorial (- n 1)))))
 ```
 
 ### Working with Simple Expressions
@@ -76,12 +77,38 @@ print(expr3)  # ['add', 10, 20]
 # Create S-expressions from Python lists
 list_expr = Sexp(['define', ['square', 'x'], ['*', 'x', 'x']])
 print(list_expr.to_str(break_inc=0))
-# Output: (define (square "x") (* "x" "x"))
-
-# Control quoting behavior
-print(list_expr.to_str(quote_strs=False, break_inc=0))
 # Output: (define (square x) (* x x))
+
+# Strings aren't quoted by default. Use quote_strs to quote them.
+print(list_expr.to_str(quote_strs=True, break_inc=0))
+# Output: (define (square "x") (* "x" "x"))
 ```
+
+### Quoting and Escaping Strings
+
+Backslashes and double quotes within a string are escaped when the string is quoted
+and restored when it is parsed. The first element of each list is never quoted.
+
+```python
+from simp_sexp import Sexp
+
+expr = Sexp(['path', 'C:\\lib\\', 'say "hi"'])
+s = expr.to_str(quote_strs=True)
+print(s)
+# Output: (path "C:\\lib\\" "say \"hi\"")
+
+# The original strings are recovered by parsing
+print(Sexp(s) == expr)  # True
+
+# add_quotes() and rmv_quotes() do the same for selected elements, in place
+expr.add_quotes('path')
+print(expr.to_str())
+# Output: (path "C:\\lib\\" "say \"hi\"")
+expr.rmv_quotes('path')
+print(expr[1])  # C:\lib\
+```
+
+A string that is already a complete quoted literal, such as `'"abc"'`, is left as is by `to_str()`.
 
 ### Extracting Values with the `value` Property
 
@@ -216,11 +243,11 @@ expr = Sexp("(define x 10)")
 
 # Convert to list and modify
 expr[2] = 20
-print(expr.to_str())  # (define "x" 20)
+print(expr.to_str())  # (define x 20)
 
 # Add elements
 expr.append(['comment', 'updated value'])
-print(expr.to_str(break_inc=0))  # (define "x" 20 (comment "updated value"))
+print(expr.to_str(break_inc=0))  # (define x 20 (comment updated value))
 
 # Create a new expression from scratch
 new_expr = Sexp()

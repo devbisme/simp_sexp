@@ -1,5 +1,11 @@
 # History
 
+## 0.3.4
+- Backslashes in strings are now escaped by `to_str(quote_strs=True)` and `add_quotes()`, so strings containing backslashes and quotes survive being written and parsed again. Previously, a string ending in a backslash produced output that couldn't be parsed.
+- `rmv_quotes()` now unescapes backslashes as well as quotes, using the same rules as the parser.
+- Strings that merely start and end with a quote (such as a lone `"`) are no longer mistaken for already-quoted strings.
+- Corrected the README examples of string quoting.
+
 ## 0.3.3
 - Parsing an S-expression is about four times faster, and the parsed result uses about 45% less memory.
 - `to_str()` is about three times faster.
